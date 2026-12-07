@@ -19,7 +19,7 @@
 //!     .run();
 //! ```
 //!
-//! Press F3 to toggle it (see [`PerfHudConfig::toggle_key`]).
+//! Press F3 to cycle full → compact → hidden (see [`PerfHudConfig::toggle_key`]).
 
 mod stats;
 mod ui;
@@ -43,7 +43,9 @@ pub struct PerfHudPlugin {
 pub struct PerfHudConfig {
     /// Show the overlay.
     pub enabled: bool,
-    /// Key that toggles [`Self::enabled`]. `None` disables the shortcut.
+    /// Full panel or the compact one (FPS, graph, lows, GPU time, RAM).
+    pub mode: PerfHudMode,
+    /// Key that cycles full → compact → hidden. `None` disables the shortcut.
     pub toggle_key: Option<KeyCode>,
     /// How often the text is refreshed. Frame times are sampled every frame regardless.
     pub refresh_interval: Duration,
@@ -66,9 +68,11 @@ pub struct PerfHudConfig {
     pub background: Color,
     /// `GlobalZIndex` of the panel.
     pub z_index: i32,
-    /// Fill the memory breakdown from wgpu's allocator report when [`PerfHudExtras::memory`]
-    /// is empty (Vulkan and DX12 only; needs the `render` feature).
+    /// Fill the VRAM breakdown from wgpu's allocator report when
+    /// [`PerfHudExtras::vram_breakdown`] is empty (Vulkan and DX12 only; needs `render`).
     pub auto_gpu_memory: bool,
+    /// Add the CPU-side bytes of images and meshes to the RAM breakdown.
+    pub auto_ram_breakdown: bool,
     /// Add Bevy's `RenderDiagnosticsPlugin` so the GPU row shows render pass time
     /// (timestamp queries: Vulkan and DX12; costs a little GPU time). Needs the `render` feature.
     pub gpu_timings: bool,
@@ -78,6 +82,7 @@ impl Default for PerfHudConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            mode: PerfHudMode::Full,
             toggle_key: Some(KeyCode::F3),
             refresh_interval: Duration::from_millis(200),
             font_size: 13.0,
@@ -90,7 +95,32 @@ impl Default for PerfHudConfig {
             background: Color::srgba(0.02, 0.03, 0.05, 0.82),
             z_index: i32::MAX - 64,
             auto_gpu_memory: true,
+            auto_ram_breakdown: true,
             gpu_timings: true,
+        }
+    }
+}
+
+/// Which layout the overlay uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PerfHudMode {
+    /// Everything: hardware, FPS, graph, lows, GPU, memory breakdown, settings.
+    #[default]
+    Full,
+    /// A narrow panel: FPS and frame time, a short graph, lows, GPU time and RAM.
+    Compact,
+}
+
+impl PerfHudConfig {
+    /// Step full → compact → hidden → full, as the toggle key does.
+    pub fn cycle(&mut self) {
+        match (self.enabled, self.mode) {
+            (false, _) => {
+                self.enabled = true;
+                self.mode = PerfHudMode::Full;
+            }
+            (true, PerfHudMode::Full) => self.mode = PerfHudMode::Compact,
+            (true, PerfHudMode::Compact) => self.enabled = false,
         }
     }
 }
@@ -102,8 +132,12 @@ pub struct PerfHudExtras {
     pub gpu_usage: Option<f32>,
     /// VRAM in use and the budget, in bytes. Overrides the wgpu allocator figures.
     pub vram: Option<VramUsage>,
-    /// Memory breakdown rows. When empty, the overlay may fill them from wgpu's allocator.
-    pub memory: Vec<MemoryCategory>,
+    /// VRAM breakdown rows. When empty, the overlay may fill them from wgpu's allocator.
+    /// The part of VRAM in use that no row covers shows as "other".
+    pub vram_breakdown: Vec<MemoryCategory>,
+    /// System RAM breakdown rows (this process). The overlay adds CPU copies of images and
+    /// meshes; the rest of the process's RAM that no row covers shows as "other".
+    pub ram_breakdown: Vec<MemoryCategory>,
     /// Extra label/value rows at the bottom (RT, upscaler, frame gen, ...).
     pub settings: Vec<SettingRow>,
 }
@@ -159,20 +193,28 @@ impl PerfHudExtras {
         self.settings.retain(|r| r.label != label);
     }
 
-    /// Set (or add) a memory breakdown row by label. Rows are shown largest first.
-    pub fn set_memory(&mut self, label: impl Into<String>, bytes: u64, color: Color) {
-        let label = label.into();
-        match self.memory.iter_mut().find(|r| r.label == label) {
-            Some(row) => {
-                row.bytes = bytes;
-                row.color = color;
-            }
-            None => self.memory.push(MemoryCategory {
-                label,
-                bytes,
-                color,
-            }),
+    /// Set (or add) a VRAM breakdown row by label. Rows are shown largest first.
+    pub fn set_vram_category(&mut self, label: impl Into<String>, bytes: u64, color: Color) {
+        upsert(&mut self.vram_breakdown, label.into(), bytes, color);
+    }
+
+    /// Set (or add) a system RAM breakdown row by label. Rows are shown largest first.
+    pub fn set_ram_category(&mut self, label: impl Into<String>, bytes: u64, color: Color) {
+        upsert(&mut self.ram_breakdown, label.into(), bytes, color);
+    }
+}
+
+fn upsert(rows: &mut Vec<MemoryCategory>, label: String, bytes: u64, color: Color) {
+    match rows.iter_mut().find(|r| r.label == label) {
+        Some(row) => {
+            row.bytes = bytes;
+            row.color = color;
         }
+        None => rows.push(MemoryCategory {
+            label,
+            bytes,
+            color,
+        }),
     }
 }
 
@@ -211,6 +253,7 @@ impl Plugin for PerfHudPlugin {
             .insert_resource(config.clone())
             .init_resource::<PerfHudExtras>()
             .init_resource::<ui::GpuAllocatorSnapshot>()
+            .init_resource::<ui::CpuAssetSnapshot>()
             .configure_sets(
                 Update,
                 PerfHudSystems::Sample.before(PerfHudSystems::Refresh),
@@ -227,6 +270,12 @@ impl Plugin for PerfHudPlugin {
                 ),
             );
 
+        app.add_systems(
+            Update,
+            ui::poll_cpu_assets
+                .run_if(on_timer(Duration::from_secs(1)))
+                .before(PerfHudSystems::Refresh),
+        );
         #[cfg(feature = "render")]
         app.add_systems(
             Update,
@@ -234,5 +283,21 @@ impl Plugin for PerfHudPlugin {
                 .run_if(on_timer(Duration::from_secs(1)))
                 .before(PerfHudSystems::Refresh),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_cycles_full_compact_hidden() {
+        let mut c = PerfHudConfig::default();
+        c.cycle();
+        assert!(c.enabled && c.mode == PerfHudMode::Compact);
+        c.cycle();
+        assert!(!c.enabled);
+        c.cycle();
+        assert!(c.enabled && c.mode == PerfHudMode::Full);
     }
 }

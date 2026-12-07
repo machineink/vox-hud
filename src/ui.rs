@@ -2,7 +2,7 @@
 //! entities are rebuilt only when the list's shape changes, otherwise text is updated in place.
 
 use crate::stats::FrameStats;
-use crate::{MemoryCategory, PerfHudConfig, PerfHudExtras, VramUsage};
+use crate::{MemoryCategory, PerfHudConfig, PerfHudExtras, PerfHudMode, VramUsage};
 use bevy::diagnostic::{
     DiagnosticsStore, EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin,
 };
@@ -20,6 +20,7 @@ pub(crate) mod palette {
     pub const WARN: Color = Color::srgb(1.0, 0.85, 0.35);
     pub const BAD: Color = Color::srgb(1.0, 0.42, 0.42);
     pub const DIVIDER: Color = Color::srgba(1.0, 1.0, 1.0, 0.12);
+    pub const OTHER: Color = Color::srgb(0.45, 0.48, 0.54);
     pub const GRAPH_BG: Color = Color::srgba(1.0, 1.0, 1.0, 0.04);
     /// Colors handed out to memory rows that come from the allocator report.
     pub const CATEGORIES: [Color; 8] = [
@@ -36,8 +37,14 @@ pub(crate) mod palette {
 
 /// Approximate advance of one monospace glyph, as a fraction of the font size.
 const CHAR_WIDTH: f32 = 0.6;
-/// Panel width in characters.
-const PANEL_CHARS: f32 = 42.0;
+/// Panel width in characters, per mode.
+fn panel_width(config: &PerfHudConfig) -> Val {
+    let chars = match config.mode {
+        PerfHudMode::Full => 42.0,
+        PerfHudMode::Compact => 24.0,
+    };
+    px(config.font_size * CHAR_WIDTH * chars + 16.0)
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cell {
@@ -95,6 +102,7 @@ pub(crate) struct Panel {
     slots: Vec<Slot>,
     bars: Vec<Entity>,
     font_size: f32,
+    mode: PerfHudMode,
 }
 
 /// Latest wgpu allocator report, summarised. Filled by `poll_gpu_allocator`.
@@ -106,6 +114,44 @@ pub(crate) struct GpuAllocatorSnapshot {
     pub available: bool,
 }
 
+/// Bytes of image and mesh data still held on the CPU. Filled by `poll_cpu_assets`.
+#[derive(Resource, Default)]
+pub(crate) struct CpuAssetSnapshot {
+    pub images: u64,
+    pub meshes: u64,
+}
+
+pub(crate) fn poll_cpu_assets(
+    config: Res<PerfHudConfig>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    mut snapshot: ResMut<CpuAssetSnapshot>,
+) {
+    if !config.enabled || !config.auto_ram_breakdown || config.mode == PerfHudMode::Compact {
+        return;
+    }
+    snapshot.images = images.map_or(0, |a| {
+        a.iter()
+            .map(|(_, i)| i.data.as_ref().map_or(0, |d| d.len() as u64))
+            .sum()
+    });
+    // Meshes uploaded with RenderAssetUsages::RENDER_WORLD only have no CPU data left.
+    snapshot.meshes = meshes.map_or(0, |a| {
+        a.iter()
+            .map(|(_, m)| {
+                let attrs: u64 = m
+                    .try_attributes()
+                    .map_or(0, |it| it.map(|(_, v)| v.get_bytes().len() as u64).sum());
+                let idx = m.try_indices().map_or(0, |i| match i {
+                    bevy::mesh::Indices::U16(v) => v.len() as u64 * 2,
+                    bevy::mesh::Indices::U32(v) => v.len() as u64 * 4,
+                });
+                attrs + idx
+            })
+            .sum()
+    });
+}
+
 pub(crate) fn spawn_panel(mut commands: Commands, config: Res<PerfHudConfig>) {
     let root = commands
         .spawn((
@@ -114,7 +160,7 @@ pub(crate) fn spawn_panel(mut commands: Commands, config: Res<PerfHudConfig>) {
                 position_type: PositionType::Absolute,
                 top: px(config.margin),
                 right: px(config.margin),
-                width: px(config.font_size * CHAR_WIDTH * PANEL_CHARS + 16.0),
+                width: panel_width(&config),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::all(px(8.0)),
                 row_gap: px(1.0),
@@ -137,6 +183,7 @@ pub(crate) fn spawn_panel(mut commands: Commands, config: Res<PerfHudConfig>) {
         slots: Vec::new(),
         bars: Vec::new(),
         font_size: config.font_size,
+        mode: config.mode,
     });
 }
 
@@ -149,7 +196,7 @@ pub(crate) fn toggle(
     if let (Some(keys), Some(key)) = (keys, config.toggle_key)
         && keys.just_pressed(key)
     {
-        config.enabled = !config.enabled;
+        config.cycle();
     }
     if !config.is_changed() {
         return;
@@ -163,7 +210,7 @@ pub(crate) fn toggle(
         };
         node.top = px(config.margin);
         node.right = px(config.margin);
-        node.width = px(config.font_size * CHAR_WIDTH * PANEL_CHARS + 16.0);
+        node.width = panel_width(&config);
         bg.0 = config.background;
     }
 }
@@ -177,6 +224,7 @@ pub(crate) struct Sources<'w, 's> {
     stats: Res<'w, FrameStats>,
     time: Res<'w, Time<Real>>,
     allocator: Res<'w, GpuAllocatorSnapshot>,
+    cpu_assets: Res<'w, CpuAssetSnapshot>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     #[cfg(feature = "sysinfo")]
     system: Option<Res<'w, bevy::diagnostic::SystemInfo>>,
@@ -197,10 +245,14 @@ pub(crate) fn refresh(
     let lines = build_lines(&src);
     let shape: Vec<_> = lines.iter().map(Line::shape).collect();
 
-    if shape != panel.shape || panel.font_size != src.config.font_size {
+    if shape != panel.shape
+        || panel.font_size != src.config.font_size
+        || panel.mode != src.config.mode
+    {
         rebuild(&mut commands, &mut panel, &lines, &src.config);
         panel.shape = shape;
         panel.font_size = src.config.font_size;
+        panel.mode = src.config.mode;
         return; // new entities pick up their text at spawn
     }
 
@@ -248,6 +300,7 @@ fn rebuild(commands: &mut Commands, panel: &mut Panel, lines: &[Line], config: &
     panel.bars.clear();
 
     let fs = config.font_size;
+    let compact = config.mode == PerfHudMode::Compact;
     let font = |size: f32| TextFont::from_font_size(size);
     let text = |c: &Cell, size: f32| (Text::new(c.text.clone()), font(size), TextColor(c.color));
     let root = panel.root;
@@ -309,7 +362,7 @@ fn rebuild(commands: &mut Commands, panel: &mut Panel, lines: &[Line], config: &
                 let graph = commands
                     .spawn((
                         Node {
-                            height: px(fs * 2.6),
+                            height: px(fs * if compact { 1.8 } else { 2.6 }),
                             align_items: AlignItems::FlexEnd,
                             column_gap: px(1.0),
                             margin: UiRect::vertical(px(3.0)),
@@ -318,7 +371,12 @@ fn rebuild(commands: &mut Commands, panel: &mut Panel, lines: &[Line], config: &
                         BackgroundColor(palette::GRAPH_BG),
                     ))
                     .id();
-                for _ in 0..config.graph_frames.max(1) {
+                let bars = if compact {
+                    config.graph_frames.min(60)
+                } else {
+                    config.graph_frames
+                };
+                for _ in 0..bars.max(1) {
                     let bar = commands
                         .spawn((
                             Node {
@@ -427,6 +485,9 @@ fn build_lines(src: &Sources) -> Vec<Line> {
     let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
         src.diagnostics.get(p).and_then(|d| d.smoothed())
     };
+    if cfg.mode == PerfHudMode::Compact {
+        return compact_lines(src, target_ms, min_ms);
+    }
     let mut lines = Vec::new();
 
     // Header: hardware names on the left, live usage on the right.
@@ -522,15 +583,35 @@ fn build_lines(src: &Sources) -> Vec<Line> {
         });
     }
 
+    // RAM: process total from sysinfo, broken down by the game's categories plus the CPU
+    // copies of images and meshes Bevy still holds; the remainder shows as "other".
     #[cfg(feature = "sysinfo")]
-    if let Some(gib) =
-        diag(&bevy::diagnostic::SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE)
-    {
+    let ram_total = diag(&bevy::diagnostic::SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE)
+        .map(|gib| (gib * 1024.0 * 1024.0 * 1024.0) as u64);
+    #[cfg(not(feature = "sysinfo"))]
+    let ram_total: Option<u64> = None;
+    let mut ram: Vec<MemoryCategory> = src.extras.ram_breakdown.clone();
+    if cfg.auto_ram_breakdown {
+        for (label, b, color) in [
+            ("images (CPU copy)", src.cpu_assets.images, CATEGORIES[1]),
+            ("meshes (CPU copy)", src.cpu_assets.meshes, CATEGORIES[2]),
+        ] {
+            if b > 0 && !ram.iter().any(|m| m.label == label) {
+                ram.push(MemoryCategory {
+                    label: label.into(),
+                    bytes: b,
+                    color,
+                });
+            }
+        }
+    }
+    if let Some(t) = ram_total {
         lines.push(Line::Row {
             left: cell("RAM", LABEL),
-            right: vec![cell(format!("{gib:.1} GB"), VALUE)],
+            right: vec![cell(bytes(t), VALUE)],
         });
     }
+    push_breakdown(&mut lines, ram, ram_total);
 
     // VRAM: the game's figures win; otherwise wgpu's allocator (Vulkan / DX12).
     let vram = src.extras.vram.or_else(|| {
@@ -540,24 +621,17 @@ fn build_lines(src: &Sources) -> Vec<Line> {
         })
     });
     if let Some(v) = vram {
-        let label = if src.extras.vram.is_some() {
-            "VRAM"
-        } else {
-            "VRAM alloc"
-        };
         lines.push(Line::Row {
-            left: cell(label, LABEL),
+            left: cell("VRAM", LABEL),
             right: vec![cell(
                 format!("{} / {}", bytes(v.used), bytes(v.budget)),
                 VALUE,
             )],
         });
     }
-
-    // Memory breakdown.
-    let mut memory: Vec<MemoryCategory> = src.extras.memory.clone();
-    if memory.is_empty() && cfg.auto_gpu_memory && src.allocator.available {
-        memory = src
+    let mut vram_cats: Vec<MemoryCategory> = src.extras.vram_breakdown.clone();
+    if vram_cats.is_empty() && cfg.auto_gpu_memory && src.allocator.available {
+        vram_cats = src
             .allocator
             .by_name
             .iter()
@@ -570,22 +644,7 @@ fn build_lines(src: &Sources) -> Vec<Line> {
             })
             .collect();
     }
-    memory.sort_by_key(|m| std::cmp::Reverse(m.bytes));
-    let total: u64 = memory.iter().map(|m| m.bytes).sum();
-    if total > 0 {
-        lines.push(Line::Stacked(
-            memory
-                .iter()
-                .map(|m| (m.bytes as f32 / total as f32, m.color))
-                .collect(),
-        ));
-        for m in &memory {
-            lines.push(Line::Row {
-                left: cell(short(&m.label, 28), m.color),
-                right: vec![cell(bytes(m.bytes), VALUE)],
-            });
-        }
-    }
+    push_breakdown(&mut lines, vram_cats, vram.map(|v| v.used));
     lines.push(Line::Divider);
 
     // Settings: what Bevy knows, then the game's rows.
@@ -617,6 +676,106 @@ fn build_lines(src: &Sources) -> Vec<Line> {
         lines.push(Line::Row {
             left: cell(row.label.clone(), LABEL),
             right: vec![cell(row.value.clone(), row.color.unwrap_or(VALUE))],
+        });
+    }
+    lines
+}
+
+/// A stacked bar and one row per category, largest first. With a known `total`, whatever the
+/// categories don't cover is shown as "other".
+fn push_breakdown(lines: &mut Vec<Line>, mut cats: Vec<MemoryCategory>, total: Option<u64>) {
+    cats.retain(|m| m.bytes > 0);
+    if cats.is_empty() {
+        return;
+    }
+    cats.sort_by_key(|m| std::cmp::Reverse(m.bytes));
+    let covered: u64 = cats.iter().map(|m| m.bytes).sum();
+    if let Some(t) = total
+        && t > covered
+    {
+        cats.push(MemoryCategory {
+            label: "other".into(),
+            bytes: t - covered,
+            color: palette::OTHER,
+        });
+    }
+    let sum: u64 = cats.iter().map(|m| m.bytes).sum();
+    lines.push(Line::Stacked(
+        cats.iter()
+            .map(|m| (m.bytes as f32 / sum as f32, m.color))
+            .collect(),
+    ));
+    for m in &cats {
+        lines.push(Line::Row {
+            left: cell(short(&m.label, 28), m.color),
+            right: vec![cell(bytes(m.bytes), palette::VALUE)],
+        });
+    }
+}
+
+/// FPS and frame time, a short graph, lows, longest frame, GPU pass time, process RAM.
+fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
+    use palette::*;
+    let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
+        src.diagnostics.get(p).and_then(|d| d.smoothed())
+    };
+    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
+    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let mut lines = vec![
+        Line::Big {
+            value: cell(format!("{fps:.0}"), FPS),
+            unit: cell("FPS", FPS_UNIT),
+            right: cell(
+                format!("{frame_ms:.1} ms"),
+                frame_color(frame_ms, target_ms, min_ms),
+            ),
+        },
+        Line::Graph,
+    ];
+    if let Some(s) = src.stats.summary() {
+        let fps_cell = |ms: f32| {
+            cell(
+                format!("{:.0}", 1000.0 / ms),
+                frame_color(ms, target_ms, min_ms),
+            )
+        };
+        lines.push(Line::Row {
+            left: cell("1% / 0.1%", LABEL),
+            right: vec![fps_cell(s.low_1), {
+                let mut c = fps_cell(s.low_01);
+                c.text.push_str(" fps");
+                c
+            }],
+        });
+        lines.push(Line::Row {
+            left: cell("longest", LABEL),
+            right: vec![cell(
+                format!("{:.1} ms", s.longest),
+                frame_color(s.longest, target_ms, min_ms),
+            )],
+        });
+    }
+    let gpu_ms = gpu_pass_time(&src.diagnostics);
+    if gpu_ms.is_some() || src.extras.gpu_usage.is_some() {
+        let mut right = Vec::new();
+        if let Some(p) = src.extras.gpu_usage {
+            right.push(cell(format!("{p:.0}%"), VALUE));
+        }
+        if let Some(ms) = gpu_ms {
+            right.push(cell(format!("{ms:.1} ms"), VALUE));
+        }
+        lines.push(Line::Row {
+            left: cell("GPU", LABEL),
+            right,
+        });
+    }
+    #[cfg(feature = "sysinfo")]
+    if let Some(gib) =
+        diag(&bevy::diagnostic::SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE)
+    {
+        lines.push(Line::Row {
+            left: cell("RAM", LABEL),
+            right: vec![cell(format!("{gib:.1} GB"), VALUE)],
         });
     }
     lines

@@ -1,6 +1,6 @@
 //! A spinning field of cubes with the HUD in the top-right corner.
 //!
-//! `cargo run --release --example demo` — press F3 to toggle the HUD, Space to add load.
+//! `cargo run --release --example demo` — press F3 to cycle full / compact / hidden, Space to add load.
 
 use bevy::prelude::*;
 use vox_hud::{PerfHudExtras, PerfHudPlugin};
@@ -64,4 +64,6 @@ fn add_load(keys: Res<ButtonInput<KeyCode>>) {
 fn fill_hud(mut hud: ResMut<PerfHudExtras>, cubes: Query<(), With<Spin>>) {
     hud.set_setting("cubes", cubes.iter().count().to_string());
     hud.set_setting("UPSCALER", "OFF");
+    // A made-up game-side category, to show the RAM breakdown.
+    hud.set_ram_category("world data", 24 << 20, Color::srgb(1.0, 0.6, 0.25));
 }

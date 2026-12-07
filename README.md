@@ -2,7 +2,7 @@
 
 A performance stats overlay for [Bevy](https://bevy.org) 0.20, pinned to the top-right corner.
 
-![HUD](docs/hud.png)
+![Full](docs/hud.png) ![Compact](docs/hud-compact.png)
 
 ```rust
 use bevy::prelude::*;
@@ -13,7 +13,8 @@ App::new()
     .run();
 ```
 
-Add it after `DefaultPlugins`. F3 toggles it. Try it: `cargo run --release --example demo` (hold Space to add load).
+Add it after `DefaultPlugins`. F3 cycles full → compact → hidden (or set `PerfHudConfig::mode`).
+Compact mode is a narrow panel with FPS, frame time, a short graph, lows, GPU time and RAM. Try it: `cargo run --release --example demo` (hold Space to add load).
 
 ## What it shows
 
@@ -28,8 +29,9 @@ Add it after `DefaultPlugins`. F3 toggles it. Try it: `cargo run --release --exa
 | GPU ms | sum of top-level render passes from `RenderDiagnosticsPlugin` (timestamp queries: Vulkan, DX12) |
 | GPU % | only if you set `PerfHudExtras::gpu_usage` |
 | RAM | this process, from sysinfo |
+| RAM breakdown | `PerfHudExtras::ram_breakdown` plus the CPU copies of images and meshes Bevy still holds; the rest is "other" |
 | VRAM | `PerfHudExtras::vram` if set, otherwise wgpu's allocator report (allocated / reserved; Vulkan, DX12) |
-| Memory breakdown | `PerfHudExtras::memory` if set, otherwise the biggest wgpu allocations by label |
+| VRAM breakdown | `PerfHudExtras::vram_breakdown` if set, otherwise the biggest wgpu allocations by label; the rest is "other" |
 | Resolution, present mode, entities | primary `Window`, `EntityCountDiagnosticsPlugin` |
 | Anything else | `PerfHudExtras::settings` |
 
@@ -41,7 +43,8 @@ passes those in:
 fn fill_hud(mut hud: ResMut<vox_hud::PerfHudExtras>) {
     hud.set_setting("RT", "ON");
     hud.set_setting("UPSCALER", "FSR 4 (4.1.2)");
-    hud.set_memory("streamed textures", 1_700 << 20, Color::srgb(0.4, 0.6, 1.0));
+    hud.set_vram_category("streamed textures", 1_700 << 20, Color::srgb(0.4, 0.6, 1.0));
+    hud.set_ram_category("audio", 96 << 20, Color::srgb(1.0, 0.6, 0.25));
     hud.gpu_usage = Some(97.0); // e.g. from NVML / ADLX
 }
 ```
@@ -51,9 +54,12 @@ Order such systems before `PerfHudSystems::Refresh` if you want them on the same
 ## Configuration
 
 `PerfHudPlugin { config: PerfHudConfig { .. } }`, or change the `PerfHudConfig` resource at
-runtime: `enabled`, `toggle_key`, `refresh_interval` (text, default 200 ms; the graph updates
+runtime: `enabled`, `mode`, `toggle_key`, `refresh_interval` (text, default 200 ms; the graph updates
 every frame), `font_size`, `target_fps`, `min_fps`, `graph_frames`, `history_frames`,
-`warmup`, `margin`, `background`, `z_index`, `auto_gpu_memory`, `gpu_timings`.
+`warmup`, `margin`, `background`, `z_index`, `auto_gpu_memory`, `auto_ram_breakdown`, `gpu_timings`.
+
+Process RAM is not broken down automatically beyond image and mesh data: Rust has no per-system
+allocation tags. Count what you care about (audio buffers, world data, caches) and report it.
 
 `gpu_timings` (on by default) adds Bevy's `RenderDiagnosticsPlugin`, which costs a little GPU
 time. Turn it off for release builds you measure.
