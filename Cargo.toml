@@ -1,0 +1,22 @@
+[package]
+name = "vox_hud"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Performance stats overlay for Bevy: FPS, frame-time graph, lows, CPU/RAM/GPU/VRAM, memory breakdown, render settings"
+publish = false
+
+[features]
+default = ["sysinfo", "render", "picking"]
+# CPU name, RAM, CPU and memory usage (sysinfo; no-op on wasm and iOS)
+sysinfo = ["bevy/sysinfo_plugin"]
+# GPU name and backend, wgpu allocator VRAM report, render pass GPU timings
+render = ["bevy/bevy_render"]
+# Keep the panel from blocking pointer picking
+picking = ["bevy/bevy_picking"]
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["ui_api", "default_font"] }
+
+[dev-dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "png"] }
