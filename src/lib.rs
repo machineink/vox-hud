@@ -21,6 +21,7 @@
 //!
 //! Press F3 to cycle full → compact → hidden (see [`PerfHudConfig::toggle_key`]).
 
+mod net;
 mod stats;
 mod ui;
 
@@ -29,6 +30,7 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 use std::time::Duration;
 
+pub use net::{NetworkRates, NetworkStats};
 pub use stats::FrameStats;
 
 /// Adds the overlay and the diagnostics plugins it reads from (if not already added).
@@ -252,6 +254,7 @@ impl Plugin for PerfHudPlugin {
         app.insert_resource(FrameStats::new(config.history_frames))
             .insert_resource(config.clone())
             .init_resource::<PerfHudExtras>()
+            .init_resource::<NetworkStats>()
             .init_resource::<ui::GpuAllocatorSnapshot>()
             .init_resource::<ui::CpuAssetSnapshot>()
             .configure_sets(
@@ -262,7 +265,8 @@ impl Plugin for PerfHudPlugin {
             .add_systems(
                 Update,
                 (
-                    (stats::sample_frame_time, ui::toggle).in_set(PerfHudSystems::Sample),
+                    (stats::sample_frame_time, net::tick_network, ui::toggle)
+                        .in_set(PerfHudSystems::Sample),
                     ui::refresh
                         .run_if(on_timer(config.refresh_interval))
                         .in_set(PerfHudSystems::Refresh),
