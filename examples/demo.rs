@@ -9,7 +9,7 @@ fn main() {
     App::new()
         .add_plugins((DefaultPlugins, PerfHudPlugin::default()))
         .add_systems(Startup, setup)
-        .add_systems(Update, (spin, add_load, fill_hud))
+        .add_systems(Update, (spin, add_load, fill_hud, fake_network))
         .run();
 }
 
@@ -66,4 +66,19 @@ fn fill_hud(mut hud: ResMut<PerfHudExtras>, cubes: Query<(), With<Spin>>) {
     hud.set_setting("UPSCALER", "OFF");
     // A made-up game-side category, to show the RAM breakdown.
     hud.set_ram_category("world data", 24 << 20, Color::srgb(1.0, 0.6, 0.25));
+}
+
+/// Stand-in netcode so the network rows have data. A real game calls these from its transport.
+fn fake_network(time: Res<Time>, mut net: ResMut<vox_hud::NetworkStats>) {
+    // ~30 snapshots/s in, ~60 inputs/s out.
+    let t = time.elapsed_secs();
+    net.record_received(900 + ((t * 7.0).sin() * 300.0) as usize);
+    if ((t * 60.0) as u32).is_multiple_of(2) {
+        net.record_sent(64);
+    }
+    net.set_rtt(std::time::Duration::from_millis(
+        32 + ((t * 0.7).sin() * 6.0) as u64,
+    ));
+    net.set_jitter(std::time::Duration::from_millis(3));
+    net.set_packet_loss(0.4);
 }

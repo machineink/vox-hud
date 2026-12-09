@@ -14,7 +14,7 @@ App::new()
 ```
 
 Add it after `DefaultPlugins`. F3 cycles full → compact → hidden (or set `PerfHudConfig::mode`).
-Compact mode is a narrow panel with FPS, frame time, a short graph, lows, GPU time and RAM. Try it: `cargo run --release --example demo` (hold Space to add load).
+Compact mode is a narrow panel with FPS, frame time, a short graph, lows, GPU time, RAM and network. Try it: `cargo run --release --example demo` (hold Space to add load).
 
 ## What it shows
 
@@ -33,6 +33,7 @@ Compact mode is a narrow panel with FPS, frame time, a short graph, lows, GPU ti
 | VRAM | `PerfHudExtras::vram` if set, otherwise wgpu's allocator report (allocated / reserved; Vulkan, DX12) |
 | VRAM breakdown | `PerfHudExtras::vram_breakdown` if set, otherwise the biggest wgpu allocations by label; the rest is "other" |
 | Resolution, present mode, entities | primary `Window`, `EntityCountDiagnosticsPlugin` |
+| NET in/out, packets/s, ping, loss | `NetworkStats`, fed by your netcode (hidden until it records something) |
 | Anything else | `PerfHudExtras::settings` |
 
 Rows with no data are hidden, never faked. Bevy has no portable way to read GPU busy %,
@@ -50,6 +51,23 @@ fn fill_hud(mut hud: ResMut<vox_hud::PerfHudExtras>) {
 ```
 
 Order such systems before `PerfHudSystems::Refresh` if you want them on the same refresh.
+
+## Network
+
+Bevy has no networking of its own, so your transport reports traffic and the HUD turns it into
+per-second rates:
+
+```rust
+fn on_packet(mut net: ResMut<vox_hud::NetworkStats>) {
+    net.record_received(1200);                                // per packet in
+    net.record_sent(80);                                      // per packet out
+    net.set_rtt(std::time::Duration::from_millis(34));        // when measured
+    net.set_jitter(std::time::Duration::from_millis(3));
+    net.set_packet_loss(0.4);                                 // percent
+}
+```
+
+Full mode shows traffic, packets per second, ping (+- jitter) and loss; compact shows traffic and ping.
 
 ## Configuration
 

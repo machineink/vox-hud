@@ -41,7 +41,7 @@ const CHAR_WIDTH: f32 = 0.6;
 fn panel_width(config: &PerfHudConfig) -> Val {
     let chars = match config.mode {
         PerfHudMode::Full => 42.0,
-        PerfHudMode::Compact => 24.0,
+        PerfHudMode::Compact => 26.0,
     };
     px(config.font_size * CHAR_WIDTH * chars + 16.0)
 }
@@ -225,6 +225,7 @@ pub(crate) struct Sources<'w, 's> {
     time: Res<'w, Time<Real>>,
     allocator: Res<'w, GpuAllocatorSnapshot>,
     cpu_assets: Res<'w, CpuAssetSnapshot>,
+    network: Res<'w, crate::NetworkStats>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     #[cfg(feature = "sysinfo")]
     system: Option<Res<'w, bevy::diagnostic::SystemInfo>>,
@@ -645,6 +646,7 @@ fn build_lines(src: &Sources) -> Vec<Line> {
             .collect();
     }
     push_breakdown(&mut lines, vram_cats, vram.map(|v| v.used));
+    push_network(&mut lines, &src.network, false);
     lines.push(Line::Divider);
 
     // Settings: what Bevy knows, then the game's rows.
@@ -679,6 +681,98 @@ fn build_lines(src: &Sources) -> Vec<Line> {
         });
     }
     lines
+}
+
+/// Traffic, packets, ping and loss, from what the game recorded in `NetworkStats`.
+fn push_network(lines: &mut Vec<Line>, net: &crate::NetworkStats, compact: bool) {
+    use palette::*;
+    if !net.is_active() {
+        return;
+    }
+    if let Some(r) = net.rates() {
+        let right = if compact {
+            vec![cell(
+                format!(
+                    "{:.1} / {:.1} KB/s",
+                    r.received_bytes / 1024.0,
+                    r.sent_bytes / 1024.0
+                ),
+                VALUE,
+            )]
+        } else {
+            vec![
+                cell(format!("in {}", crate::net::rate(r.received_bytes)), VALUE),
+                cell(format!("out {}", crate::net::rate(r.sent_bytes)), VALUE),
+            ]
+        };
+        let label = if compact { "in/out" } else { "NET" };
+        lines.push(Line::Row {
+            left: cell(label, LABEL),
+            right,
+        });
+        if !compact {
+            lines.push(Line::Row {
+                left: cell("packets", LABEL),
+                right: vec![
+                    cell(format!("in {:.0}/s", r.received_packets), VALUE),
+                    cell(format!("out {:.0}/s", r.sent_packets), VALUE),
+                ],
+            });
+        }
+    }
+    // Severity: 0 good, 1 warn, 2 bad.
+    let ping = net.rtt().map(|rtt| {
+        let ms = rtt.as_secs_f32() * 1000.0;
+        let sev = if ms < 60.0 {
+            0
+        } else if ms < 120.0 {
+            1
+        } else {
+            2
+        };
+        let mut text = format!("{ms:.0} ms");
+        if !compact && let Some(j) = net.jitter() {
+            text.push_str(&format!(" +-{:.0}", j.as_secs_f32() * 1000.0));
+        }
+        (text, sev)
+    });
+    let loss = net.packet_loss().map(|l| {
+        let sev = if l <= 0.0 {
+            0
+        } else if l < 2.0 {
+            1
+        } else {
+            2
+        };
+        (format!("{l:.1}% loss"), sev)
+    });
+    let color = |sev: u8| [GOOD, WARN, BAD][sev as usize];
+    let right = if compact {
+        // One cell so the narrow panel doesn't wrap; colored by the worse figure.
+        let parts: Vec<_> = ping.iter().chain(loss.iter()).collect();
+        if parts.is_empty() {
+            Vec::new()
+        } else {
+            let sev = parts.iter().map(|p| p.1).max().unwrap_or(0);
+            let text = parts
+                .iter()
+                .map(|p| p.0.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            vec![cell(text, color(sev))]
+        }
+    } else {
+        ping.iter()
+            .chain(loss.iter())
+            .map(|(t, sev)| cell(t.clone(), color(*sev)))
+            .collect()
+    };
+    if !right.is_empty() {
+        lines.push(Line::Row {
+            left: cell("ping", LABEL),
+            right,
+        });
+    }
 }
 
 /// A stacked bar and one row per category, largest first. With a known `total`, whatever the
@@ -778,6 +872,7 @@ fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
             right: vec![cell(format!("{gib:.1} GB"), VALUE)],
         });
     }
+    push_network(&mut lines, &src.network, true);
     lines
 }
 
