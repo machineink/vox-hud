@@ -42,6 +42,7 @@ fn panel_width(config: &PerfHudConfig) -> Val {
     let chars = match config.mode {
         PerfHudMode::Full => 42.0,
         PerfHudMode::Compact => 26.0,
+        PerfHudMode::Mini => return Val::Auto,
     };
     px(config.font_size * CHAR_WIDTH * chars + 16.0)
 }
@@ -75,6 +76,8 @@ pub(crate) enum Line {
     Stacked(Vec<(f32, Color)>),
     /// A thin rule.
     Divider,
+    /// Cells side by side on one line (mini mode).
+    Inline(Vec<Cell>),
 }
 
 impl Line {
@@ -85,6 +88,7 @@ impl Line {
             Line::Graph => (2, 0),
             Line::Stacked(parts) => (3, parts.len()),
             Line::Divider => (4, 0),
+            Line::Inline(cells) => (5, cells.len()),
         }
     }
 }
@@ -127,7 +131,7 @@ pub(crate) fn poll_cpu_assets(
     meshes: Option<Res<Assets<Mesh>>>,
     mut snapshot: ResMut<CpuAssetSnapshot>,
 ) {
-    if !config.enabled || !config.auto_ram_breakdown || config.mode == PerfHudMode::Compact {
+    if !config.enabled || !config.auto_ram_breakdown || config.mode != PerfHudMode::Full {
         return;
     }
     snapshot.images = images.map_or(0, |a| {
@@ -152,6 +156,14 @@ pub(crate) fn poll_cpu_assets(
     });
 }
 
+fn panel_padding(config: &PerfHudConfig) -> UiRect {
+    if config.mode == PerfHudMode::Mini {
+        UiRect::axes(px(6.0), px(2.0))
+    } else {
+        UiRect::all(px(8.0))
+    }
+}
+
 pub(crate) fn spawn_panel(mut commands: Commands, config: Res<PerfHudConfig>) {
     let root = commands
         .spawn((
@@ -162,7 +174,7 @@ pub(crate) fn spawn_panel(mut commands: Commands, config: Res<PerfHudConfig>) {
                 right: px(config.margin),
                 width: panel_width(&config),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(8.0)),
+                padding: panel_padding(&config),
                 row_gap: px(1.0),
                 display: if config.enabled {
                     Display::Flex
@@ -211,6 +223,7 @@ pub(crate) fn toggle(
         node.top = px(config.margin);
         node.right = px(config.margin);
         node.width = panel_width(&config);
+        node.padding = panel_padding(&config);
         bg.0 = config.background;
     }
 }
@@ -267,6 +280,11 @@ pub(crate) fn refresh(
             }
             (Line::Big { value, unit, right }, Slot::Texts(ents)) => {
                 for (c, e) in [value, unit, right].into_iter().zip(ents) {
+                    set_text(&mut texts, *e, c);
+                }
+            }
+            (Line::Inline(cells), Slot::Texts(ents)) => {
+                for (c, e) in cells.iter().zip(ents) {
                     set_text(&mut texts, *e, c);
                 }
             }
@@ -421,6 +439,21 @@ fn rebuild(commands: &mut Commands, panel: &mut Panel, lines: &[Line], config: &
                 commands.entity(root).add_child(bar);
                 Slot::Stacked(ents)
             }
+            Line::Inline(cells) => {
+                let row = commands
+                    .spawn(Node {
+                        column_gap: px(fs * CHAR_WIDTH * 1.5),
+                        ..default()
+                    })
+                    .id();
+                let ents: Vec<Entity> = cells
+                    .iter()
+                    .map(|c| commands.spawn(text(c, fs)).id())
+                    .collect();
+                commands.entity(row).add_children(&ents);
+                commands.entity(root).add_child(row);
+                Slot::Texts(ents)
+            }
             Line::Divider => {
                 let rule = commands
                     .spawn((
@@ -488,6 +521,9 @@ fn build_lines(src: &Sources) -> Vec<Line> {
     };
     if cfg.mode == PerfHudMode::Compact {
         return compact_lines(src, target_ms, min_ms);
+    }
+    if cfg.mode == PerfHudMode::Mini {
+        return mini_lines(src, target_ms, min_ms);
     }
     let mut lines = Vec::new();
 
@@ -874,6 +910,55 @@ fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
     }
     push_network(&mut lines, &src.network, true);
     lines
+}
+
+/// One line: FPS, frame time, GPU time, VRAM, RAM, ping, then the game's settings.
+fn mini_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
+    use palette::*;
+    let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
+        src.diagnostics.get(p).and_then(|d| d.smoothed())
+    };
+    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
+    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let col = frame_color(frame_ms, target_ms, min_ms);
+    let mut cells = vec![
+        cell(format!("{fps:.0} FPS"), col),
+        cell(format!("{frame_ms:.1}ms"), col),
+    ];
+    if let Some(ms) = gpu_pass_time(&src.diagnostics) {
+        cells.push(cell(format!("GPU {ms:.1}ms"), VALUE));
+    }
+    if let Some(p) = src.extras.gpu_usage {
+        cells.push(cell(format!("{p:.0}%"), VALUE));
+    }
+    let vram = src.extras.vram.or_else(|| {
+        src.allocator.available.then_some(VramUsage {
+            used: src.allocator.allocated,
+            budget: src.allocator.reserved,
+        })
+    });
+    if let Some(v) = vram {
+        cells.push(cell(
+            format!("VRAM {}/{}", bytes(v.used), bytes(v.budget)),
+            VALUE,
+        ));
+    }
+    #[cfg(feature = "sysinfo")]
+    if let Some(gib) =
+        diag(&bevy::diagnostic::SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE)
+    {
+        cells.push(cell(format!("RAM {gib:.1}G"), VALUE));
+    }
+    if let Some(rtt) = src.network.rtt() {
+        cells.push(cell(format!("{:.0}ms ping", rtt.as_secs_f32() * 1000.0), VALUE));
+    }
+    for row in &src.extras.settings {
+        cells.push(cell(
+            format!("{} {}", row.label, row.value),
+            row.color.unwrap_or(LABEL),
+        ));
+    }
+    vec![Line::Inline(cells)]
 }
 
 /// Sum of top-level render pass GPU times (`render/<pass>/elapsed_gpu`), if

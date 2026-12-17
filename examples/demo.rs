@@ -1,13 +1,17 @@
 //! A spinning field of cubes with the HUD in the top-right corner.
 //!
-//! `cargo run --release --example demo` — press F3 to cycle full / compact / hidden, Space to add load.
+//! `cargo run --release --example demo` — press F3 to cycle full / compact / mini / hidden, Space to add load.
 
 use bevy::prelude::*;
 use vox_hud::{PerfHudExtras, PerfHudPlugin};
 
 fn main() {
+    let mut hud = PerfHudPlugin::default();
+    if std::env::var("HUD_MODE").as_deref() == Ok("mini") {
+        hud.config.mode = vox_hud::PerfHudMode::Mini;
+    }
     App::new()
-        .add_plugins((DefaultPlugins, PerfHudPlugin::default()))
+        .add_plugins((DefaultPlugins, hud))
         .add_systems(Startup, setup)
         .add_systems(Update, (spin, add_load, fill_hud, fake_network))
         .run();
