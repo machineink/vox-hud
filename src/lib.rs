@@ -111,10 +111,13 @@ pub enum PerfHudMode {
     Full,
     /// A narrow panel: FPS and frame time, a short graph, lows, GPU time and RAM.
     Compact,
+    /// One small line: FPS, frame time, GPU time, VRAM, RAM, ping and your settings
+    /// (upscaler, RT, ...). Rows with no data are left out.
+    Mini,
 }
 
 impl PerfHudConfig {
-    /// Step full → compact → hidden → full, as the toggle key does.
+    /// Step full → compact → mini → hidden → full, as the toggle key does.
     pub fn cycle(&mut self) {
         match (self.enabled, self.mode) {
             (false, _) => {
@@ -122,7 +125,8 @@ impl PerfHudConfig {
                 self.mode = PerfHudMode::Full;
             }
             (true, PerfHudMode::Full) => self.mode = PerfHudMode::Compact,
-            (true, PerfHudMode::Compact) => self.enabled = false,
+            (true, PerfHudMode::Compact) => self.mode = PerfHudMode::Mini,
+            (true, PerfHudMode::Mini) => self.enabled = false,
         }
     }
 }
@@ -295,10 +299,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toggle_cycles_full_compact_hidden() {
+    fn toggle_cycles_full_compact_mini_hidden() {
         let mut c = PerfHudConfig::default();
         c.cycle();
         assert!(c.enabled && c.mode == PerfHudMode::Compact);
+        c.cycle();
+        assert!(c.enabled && c.mode == PerfHudMode::Mini);
         c.cycle();
         assert!(!c.enabled);
         c.cycle();

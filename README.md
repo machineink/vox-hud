@@ -4,6 +4,8 @@ A performance stats overlay for [Bevy](https://bevy.org) 0.20, pinned to the top
 
 ![Full](docs/hud.png) ![Compact](docs/hud-compact.png)
 
+![Mini](docs/hud-mini.png)
+
 ```rust
 use bevy::prelude::*;
 use vox_hud::PerfHudPlugin;
@@ -13,8 +15,9 @@ App::new()
     .run();
 ```
 
-Add it after `DefaultPlugins`. F3 cycles full → compact → hidden (or set `PerfHudConfig::mode`).
+Add it after `DefaultPlugins`. F3 cycles full → compact → mini → hidden (or set `PerfHudConfig::mode`).
 Compact mode is a narrow panel with FPS, frame time, a short graph, lows, GPU time, RAM and network. Try it: `cargo run --release --example demo` (hold Space to add load).
+Mini mode is one small line: FPS, frame time, GPU time, VRAM, RAM, ping, then your `PerfHudExtras::settings` (upscaler, RT, ...), so a game that sets `UPSCALER` shows it there. Bevy cannot read DLSS state itself; pass it in as a setting.
 
 ## What it shows
 
