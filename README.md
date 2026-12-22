@@ -29,6 +29,7 @@ Mini mode is one small line: FPS, frame time, GPU time, VRAM, RAM, ping, then yo
 | FPS, frame time | `FrameTimeDiagnosticsPlugin` |
 | Frame-time graph | one bar per frame; green at or under `target_fps`, yellow down to `min_fps`, red below |
 | 1% low, 0.1% low, longest | average of the slowest 1% / 0.1% of the last `history_frames` frames (first `warmup` left out) |
+| Real / generated FPS | `FrameGeneration`, fed by your game (hidden while it is `Off`) |
 | GPU ms | sum of top-level render passes from `RenderDiagnosticsPlugin` (timestamp queries: Vulkan, DX12) |
 | GPU % | only if you set `PerfHudExtras::gpu_usage` |
 | RAM | this process, from sysinfo |
@@ -54,6 +55,26 @@ fn fill_hud(mut hud: ResMut<vox_hud::PerfHudExtras>) {
 ```
 
 Order such systems before `PerfHudSystems::Refresh` if you want them on the same refresh.
+
+## Frame generation
+
+The HUD can't detect generated frames, so the game marks them:
+
+```rust
+use vox_hud::{FrameGeneration, FrameGenerationState};
+
+// Each update must show one frame. Run this before `PerfHudSystems::Sample`.
+fn report(mut generation: ResMut<FrameGeneration>, /* your state */) {
+    generation.state = FrameGenerationState::Running; // or Paused, Off
+    if this_update_shows_a_generated_frame {
+        generation.mark_generated(); // this update only
+    }
+}
+```
+
+The big FPS figure, frame time, graph and lows count every frame shown. While generation runs,
+the real rate and the generated rate get their own rows, and generated frames draw violet in
+the graph (yellow or red if they were slow). Real FPS is the one to watch for input lag.
 
 ## Network
 
