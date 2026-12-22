@@ -72,6 +72,8 @@ fn report(mut generation: ResMut<FrameGeneration>, /* your state */) {
 }
 ```
 
+![Real and generated rows](docs/hud-framegen.png)
+
 The big FPS figure, frame time, graph and lows count every frame shown. While generation runs,
 the real rate and the generated rate get their own rows, and generated frames draw violet in
 the graph (yellow or red if they were slow). Real FPS is the one to watch for input lag.
