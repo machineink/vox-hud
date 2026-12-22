@@ -10,8 +10,15 @@ fn main() {
     if std::env::var("HUD_MODE").as_deref() == Ok("mini") {
         hud.config.mode = vox_hud::PerfHudMode::Mini;
     }
+    if std::env::var("HUD_MODE").as_deref() == Ok("compact") {
+        hud.config.mode = vox_hud::PerfHudMode::Compact;
+    }
     App::new()
         .add_plugins((DefaultPlugins, hud))
+        .add_systems(
+            Update,
+            fake_generation.before(vox_hud::PerfHudSystems::Sample),
+        )
         .add_systems(Startup, setup)
         .add_systems(Update, (spin, add_load, fill_hud, fake_network))
         .run();
@@ -70,6 +77,19 @@ fn fill_hud(mut hud: ResMut<PerfHudExtras>, cubes: Query<(), With<Spin>>) {
     hud.set_setting("UPSCALER", "OFF");
     // A made-up game-side category, to show the RAM breakdown.
     hud.set_ram_category("world data", 24 << 20, Color::srgb(1.0, 0.6, 0.25));
+}
+
+/// `FRAME_GEN=1` labels every other frame as generated, to show those rows. Nothing is
+/// really generated here.
+fn fake_generation(mut generation: ResMut<vox_hud::FrameGeneration>, mut odd: Local<bool>) {
+    if std::env::var_os("FRAME_GEN").is_none() {
+        return;
+    }
+    generation.state = vox_hud::FrameGenerationState::Running;
+    *odd = !*odd;
+    if *odd {
+        generation.mark_generated();
+    }
 }
 
 /// Stand-in netcode so the network rows have data. A real game calls these from its transport.

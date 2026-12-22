@@ -1,7 +1,7 @@
 //! Panel layout and refresh. The panel is described as a list of [`Line`]s each refresh;
 //! entities are rebuilt only when the list's shape changes, otherwise text is updated in place.
 
-use crate::stats::FrameStats;
+use crate::stats::{FrameGeneration, FrameGenerationState, FrameStats};
 use crate::{MemoryCategory, PerfHudConfig, PerfHudExtras, PerfHudMode, VramUsage};
 use bevy::diagnostic::{
     DiagnosticsStore, EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin,
@@ -19,6 +19,8 @@ pub(crate) mod palette {
     pub const GOOD: Color = Color::srgb(0.48, 0.95, 0.55);
     pub const WARN: Color = Color::srgb(1.0, 0.85, 0.35);
     pub const BAD: Color = Color::srgb(1.0, 0.42, 0.42);
+    /// Generated frames, in the graph and the rows.
+    pub const GENERATED: Color = Color::srgb(0.74, 0.52, 1.0);
     pub const DIVIDER: Color = Color::srgba(1.0, 1.0, 1.0, 0.12);
     pub const OTHER: Color = Color::srgb(0.45, 0.48, 0.54);
     pub const GRAPH_BG: Color = Color::srgba(1.0, 1.0, 1.0, 0.04);
@@ -239,6 +241,7 @@ pub(crate) struct Sources<'w, 's> {
     allocator: Res<'w, GpuAllocatorSnapshot>,
     cpu_assets: Res<'w, CpuAssetSnapshot>,
     network: Res<'w, crate::NetworkStats>,
+    generation: Res<'w, FrameGeneration>,
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     #[cfg(feature = "sysinfo")]
     system: Option<Res<'w, bevy::diagnostic::SystemInfo>>,
@@ -489,15 +492,24 @@ pub(crate) fn update_graph(
     // Full height = 2.5x the target frame time, so the target sits at 40%.
     let scale = target_ms * 2.5;
     let n = panel.bars.len();
-    let frames: Vec<f32> = stats.recent(n).collect();
+    let frames: Vec<(f32, bool)> = stats.recent_kinds(n).collect();
     let pad = n - frames.len();
     for (i, bar) in panel.bars.iter().enumerate() {
         let Ok((mut node, mut bg)) = nodes.get_mut(*bar) else {
             continue;
         };
-        let ms = if i < pad { 0.0 } else { frames[i - pad] };
+        let (ms, generated) = if i < pad {
+            (0.0, false)
+        } else {
+            frames[i - pad]
+        };
         node.height = percent((ms / scale * 100.0).clamp(0.0, 100.0));
-        bg.set_if_neq(BackgroundColor(frame_color(ms, target_ms, min_ms)));
+        let mut color = frame_color(ms, target_ms, min_ms);
+        // Slow generated frames keep the warning colors.
+        if generated && color == palette::GOOD {
+            color = palette::GENERATED;
+        }
+        bg.set_if_neq(BackgroundColor(color));
     }
 }
 
@@ -575,8 +587,7 @@ fn build_lines(src: &Sources) -> Vec<Line> {
     });
 
     // FPS and frame time.
-    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
-    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let (fps, frame_ms) = shown_rate(&src.stats, &src.diagnostics);
     lines.push(Line::Big {
         value: cell(format!("{fps:.0}"), FPS),
         unit: cell("FPS", FPS_UNIT),
@@ -586,6 +597,7 @@ fn build_lines(src: &Sources) -> Vec<Line> {
         ),
     });
     lines.push(Line::Graph);
+    push_generation(&mut lines, src, target_ms, min_ms, false);
 
     if let Some(s) = src.stats.summary() {
         for (label, ms) in [
@@ -719,6 +731,68 @@ fn build_lines(src: &Sources) -> Vec<Line> {
     lines
 }
 
+/// Frames shown per second, counted over the last second, and the average frame time.
+///
+/// Bevy's smoothed FPS is not used once frames are recorded: with its default settings, any
+/// frame over about 16.5 ms replaces the average outright, so it shows only the last frame.
+fn shown_rate(stats: &FrameStats, store: &DiagnosticsStore) -> (f32, f32) {
+    if let Some(r) = stats.rates() {
+        let fps = r.real + r.generated;
+        return (fps, 1000.0 / fps);
+    }
+    // Still warming up.
+    let diag = |p| store.get(p).and_then(|d| d.smoothed()).unwrap_or(0.0) as f32;
+    (
+        diag(&FrameTimeDiagnosticsPlugin::FPS),
+        diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME),
+    )
+}
+
+/// Real and generated frame rates, when the game reports frame generation. The big FPS
+/// figure counts both.
+fn push_generation(
+    lines: &mut Vec<Line>,
+    src: &Sources,
+    target_ms: f32,
+    min_ms: f32,
+    compact: bool,
+) {
+    use palette::*;
+    match src.generation.state {
+        FrameGenerationState::Off => {}
+        FrameGenerationState::Paused => lines.push(Line::Row {
+            left: cell("frame gen", LABEL),
+            right: vec![cell("paused", WARN)],
+        }),
+        FrameGenerationState::Running => {
+            let Some(r) = src.stats.rates() else { return };
+            let real_ms = 1000.0 / r.real.max(0.1);
+            let real_color = frame_color(real_ms, target_ms, min_ms);
+            if compact {
+                lines.push(Line::Row {
+                    left: cell("real / gen", LABEL),
+                    right: vec![
+                        cell(format!("{:.0}", r.real), real_color),
+                        cell(format!("{:.0} fps", r.generated), GENERATED),
+                    ],
+                });
+                return;
+            }
+            lines.push(Line::Row {
+                left: cell("real", LABEL),
+                right: vec![
+                    cell(format!("{:>4.0} fps", r.real), real_color),
+                    cell(format!("{real_ms:>5.1} ms"), real_color),
+                ],
+            });
+            lines.push(Line::Row {
+                left: cell("generated", LABEL),
+                right: vec![cell(format!("{:.0} fps", r.generated), GENERATED)],
+            });
+        }
+    }
+}
+
 /// Traffic, packets, ping and loss, from what the game recorded in `NetworkStats`.
 fn push_network(lines: &mut Vec<Line>, net: &crate::NetworkStats, compact: bool) {
     use palette::*;
@@ -846,11 +920,11 @@ fn push_breakdown(lines: &mut Vec<Line>, mut cats: Vec<MemoryCategory>, total: O
 /// FPS and frame time, a short graph, lows, longest frame, GPU pass time, process RAM.
 fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
     use palette::*;
+    #[cfg(feature = "sysinfo")]
     let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
         src.diagnostics.get(p).and_then(|d| d.smoothed())
     };
-    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
-    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let (fps, frame_ms) = shown_rate(&src.stats, &src.diagnostics);
     let mut lines = vec![
         Line::Big {
             value: cell(format!("{fps:.0}"), FPS),
@@ -862,6 +936,7 @@ fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
         },
         Line::Graph,
     ];
+    push_generation(&mut lines, src, target_ms, min_ms, true);
     if let Some(s) = src.stats.summary() {
         let fps_cell = |ms: f32| {
             cell(
@@ -915,16 +990,28 @@ fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
 /// One line: FPS, frame time, GPU time, VRAM, RAM, ping, then the game's settings.
 fn mini_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
     use palette::*;
+    #[cfg(feature = "sysinfo")]
     let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
         src.diagnostics.get(p).and_then(|d| d.smoothed())
     };
-    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
-    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let (fps, frame_ms) = shown_rate(&src.stats, &src.diagnostics);
     let col = frame_color(frame_ms, target_ms, min_ms);
     let mut cells = vec![
         cell(format!("{fps:.0} FPS"), col),
         cell(format!("{frame_ms:.1}ms"), col),
     ];
+    match src.generation.state {
+        FrameGenerationState::Off => {}
+        FrameGenerationState::Paused => cells.push(cell("GEN paused", WARN)),
+        FrameGenerationState::Running => {
+            if let Some(r) = src.stats.rates() {
+                cells.push(cell(
+                    format!("{:.0} real + {:.0} gen", r.real, r.generated),
+                    GENERATED,
+                ));
+            }
+        }
+    }
     if let Some(ms) = gpu_pass_time(&src.diagnostics) {
         cells.push(cell(format!("GPU {ms:.1}ms"), VALUE));
     }
@@ -950,7 +1037,10 @@ fn mini_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
         cells.push(cell(format!("RAM {gib:.1}G"), VALUE));
     }
     if let Some(rtt) = src.network.rtt() {
-        cells.push(cell(format!("{:.0}ms ping", rtt.as_secs_f32() * 1000.0), VALUE));
+        cells.push(cell(
+            format!("{:.0}ms ping", rtt.as_secs_f32() * 1000.0),
+            VALUE,
+        ));
     }
     for row in &src.extras.settings {
         cells.push(cell(
@@ -1040,6 +1130,20 @@ pub(crate) fn poll_gpu_allocator(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_rate_is_real_plus_generated_with_uneven_frames() {
+        let mut stats = FrameStats::new(1000);
+        for _ in 0..40 {
+            stats.push(14.0);
+            stats.push_generated(31.0);
+        }
+        let (fps, ms) = shown_rate(&stats, &DiagnosticsStore::default());
+        let r = stats.rates().unwrap();
+        assert!((fps - (r.real + r.generated)).abs() < 1e-3);
+        assert!((fps - 1000.0 / 22.5).abs() < 0.5, "{fps}");
+        assert!((ms * fps - 1000.0).abs() < 1e-1);
+    }
 
     #[test]
     fn byte_units() {

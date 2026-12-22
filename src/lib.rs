@@ -31,7 +31,7 @@ use bevy::time::common_conditions::on_timer;
 use std::time::Duration;
 
 pub use net::{NetworkRates, NetworkStats};
-pub use stats::FrameStats;
+pub use stats::{FrameGeneration, FrameGenerationState, FrameRates, FrameStats, FrameSummary};
 
 /// Adds the overlay and the diagnostics plugins it reads from (if not already added).
 #[derive(Default)]
@@ -144,7 +144,7 @@ pub struct PerfHudExtras {
     /// System RAM breakdown rows (this process). The overlay adds CPU copies of images and
     /// meshes; the rest of the process's RAM that no row covers shows as "other".
     pub ram_breakdown: Vec<MemoryCategory>,
-    /// Extra label/value rows at the bottom (RT, upscaler, frame gen, ...).
+    /// Extra label/value rows at the bottom (RT, upscaler, ...).
     pub settings: Vec<SettingRow>,
 }
 
@@ -259,6 +259,7 @@ impl Plugin for PerfHudPlugin {
             .insert_resource(config.clone())
             .init_resource::<PerfHudExtras>()
             .init_resource::<NetworkStats>()
+            .init_resource::<FrameGeneration>()
             .init_resource::<ui::GpuAllocatorSnapshot>()
             .init_resource::<ui::CpuAssetSnapshot>()
             .configure_sets(
