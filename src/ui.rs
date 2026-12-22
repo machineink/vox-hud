@@ -587,8 +587,7 @@ fn build_lines(src: &Sources) -> Vec<Line> {
     });
 
     // FPS and frame time.
-    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
-    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let (fps, frame_ms) = shown_rate(&src.stats, &src.diagnostics);
     lines.push(Line::Big {
         value: cell(format!("{fps:.0}"), FPS),
         unit: cell("FPS", FPS_UNIT),
@@ -730,6 +729,23 @@ fn build_lines(src: &Sources) -> Vec<Line> {
         });
     }
     lines
+}
+
+/// Frames shown per second, counted over the last second, and the average frame time.
+///
+/// Bevy's smoothed FPS is not used once frames are recorded: with its default settings, any
+/// frame over about 16.5 ms replaces the average outright, so it shows only the last frame.
+fn shown_rate(stats: &FrameStats, store: &DiagnosticsStore) -> (f32, f32) {
+    if let Some(r) = stats.rates() {
+        let fps = r.real + r.generated;
+        return (fps, 1000.0 / fps);
+    }
+    // Still warming up.
+    let diag = |p| store.get(p).and_then(|d| d.smoothed()).unwrap_or(0.0) as f32;
+    (
+        diag(&FrameTimeDiagnosticsPlugin::FPS),
+        diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME),
+    )
 }
 
 /// Real and generated frame rates, when the game reports frame generation. The big FPS
@@ -904,11 +920,11 @@ fn push_breakdown(lines: &mut Vec<Line>, mut cats: Vec<MemoryCategory>, total: O
 /// FPS and frame time, a short graph, lows, longest frame, GPU pass time, process RAM.
 fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
     use palette::*;
+    #[cfg(feature = "sysinfo")]
     let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
         src.diagnostics.get(p).and_then(|d| d.smoothed())
     };
-    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
-    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let (fps, frame_ms) = shown_rate(&src.stats, &src.diagnostics);
     let mut lines = vec![
         Line::Big {
             value: cell(format!("{fps:.0}"), FPS),
@@ -974,11 +990,11 @@ fn compact_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
 /// One line: FPS, frame time, GPU time, VRAM, RAM, ping, then the game's settings.
 fn mini_lines(src: &Sources, target_ms: f32, min_ms: f32) -> Vec<Line> {
     use palette::*;
+    #[cfg(feature = "sysinfo")]
     let diag = |p: &bevy::diagnostic::DiagnosticPath| -> Option<f64> {
         src.diagnostics.get(p).and_then(|d| d.smoothed())
     };
-    let fps = diag(&FrameTimeDiagnosticsPlugin::FPS).unwrap_or(0.0) as f32;
-    let frame_ms = diag(&FrameTimeDiagnosticsPlugin::FRAME_TIME).unwrap_or(0.0) as f32;
+    let (fps, frame_ms) = shown_rate(&src.stats, &src.diagnostics);
     let col = frame_color(frame_ms, target_ms, min_ms);
     let mut cells = vec![
         cell(format!("{fps:.0} FPS"), col),
@@ -1114,6 +1130,20 @@ pub(crate) fn poll_gpu_allocator(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_rate_is_real_plus_generated_with_uneven_frames() {
+        let mut stats = FrameStats::new(1000);
+        for _ in 0..40 {
+            stats.push(14.0);
+            stats.push_generated(31.0);
+        }
+        let (fps, ms) = shown_rate(&stats, &DiagnosticsStore::default());
+        let r = stats.rates().unwrap();
+        assert!((fps - (r.real + r.generated)).abs() < 1e-3);
+        assert!((fps - 1000.0 / 22.5).abs() < 0.5, "{fps}");
+        assert!((ms * fps - 1000.0).abs() < 1e-1);
+    }
 
     #[test]
     fn byte_units() {

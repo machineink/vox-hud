@@ -26,7 +26,7 @@ Mini mode is one small line: FPS, frame time, GPU time, VRAM, RAM, ping, then yo
 | CPU name, CPU %, system RAM | `SystemInformationDiagnosticsPlugin` (`sysinfo` feature; no data on wasm and iOS) |
 | GPU name, backend | `RenderAdapterInfo` (`render` feature) |
 | Session time | `Time<Real>` |
-| FPS, frame time | `FrameTimeDiagnosticsPlugin` |
+| FPS, frame time | frames counted over the last second (`FrameTimeDiagnosticsPlugin` until `warmup` ends) |
 | Frame-time graph | one bar per frame; green at or under `target_fps`, yellow down to `min_fps`, red below |
 | 1% low, 0.1% low, longest | average of the slowest 1% / 0.1% of the last `history_frames` frames (first `warmup` left out) |
 | Real / generated FPS | `FrameGeneration`, fed by your game (hidden while it is `Off`) |
