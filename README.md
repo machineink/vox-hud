@@ -95,6 +95,32 @@ fn on_packet(mut net: ResMut<vox_hud::NetworkStats>) {
 
 Full mode shows traffic, packets per second, ping (+- jitter) and loss; compact shows traffic and ping.
 
+## Debug menu
+
+`DebugMenuPlugin` adds a separate panel for tweaking values at runtime, like the "Debug"
+panel in many voxel engines: folding sections, read-only values, checkboxes, sliders,
+dropdowns and buttons. vox_hud knows nothing about your camera or lighting, so the game
+declares its own widgets every frame, bound to its own values:
+
+```rust
+fn debug_ui(mut menu: ResMut<DebugMenu>, mut light: ResMut<Lighting>, cam: Single<&Transform, With<Camera3d>>) {
+    menu.section("Camera").text("Position", cam.translation);
+    menu.section("Lighting")
+        .slider("Sun azimuth", &mut light.azimuth, -3.14..=3.14)
+        .checkbox("Filter shadows", &mut light.filter)
+        .select("Tonemapping", &mut light.tonemap, &["None", "AgX", "TonyMcMapface"]);
+}
+```
+
+![Debug menu](docs/debug-menu.png)
+
+F4 shows and hides it (`DebugMenuConfig::toggle_key`); it needs a visible cursor. Edits are
+written into your values the next time you declare the widget. While the menu is hidden,
+declaring costs almost nothing, and `menu.is_open()` lets you skip gathering values.
+`menu.pointer_over()` tells you when to keep clicks and the wheel away from the game.
+Sections fold on click, the panel scrolls with the wheel when it is taller than the window,
+and `cargo run --example demo` shows it (F4).
+
 ## Configuration
 
 `PerfHudPlugin { config: PerfHudConfig { .. } }`, or change the `PerfHudConfig` resource at

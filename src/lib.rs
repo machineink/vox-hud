@@ -20,7 +20,11 @@
 //! ```
 //!
 //! Press F3 to cycle full → compact → hidden (see [`PerfHudConfig::toggle_key`]).
+//!
+//! [`DebugMenuPlugin`] adds a separate debug panel (folding sections, sliders, checkboxes,
+//! dropdowns) that the game fills from its own systems; F4 shows it.
 
+mod debug_menu;
 mod net;
 mod stats;
 mod ui;
@@ -30,6 +34,7 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 use std::time::Duration;
 
+pub use debug_menu::{DebugMenu, DebugMenuConfig, DebugMenuPlugin, Section};
 pub use net::{NetworkRates, NetworkStats};
 pub use stats::{FrameGeneration, FrameGenerationState, FrameRates, FrameStats, FrameSummary};
 
